@@ -69,9 +69,14 @@ export const StatsCards: React.FC<StatsCardsProps> = ({
   const todayNonCash = todaySales.reduce((acc, s) => acc + s.paymentQris + s.paymentEdc, 0);
 
   // Overall statistics for avg comparison
-  const totalVolumeAll = allSales.reduce((acc, s) => acc + s.literSold, 0);
+  // PENTING: `allSales` bisa berisi ribuan baris setelah impor data historis - tanpa
+  // useMemo, reduce() di atas seluruh array berjalan ULANG setiap render komponen ini,
+  // walau `allSales` tidak berubah. Lihat catatan lengkap soal ini di App.tsx.
   const uniqueDates = sortedDates.length || 1;
-  const avgDailyLiters = totalVolumeAll / uniqueDates;
+  const { totalVolumeAll, avgDailyLiters } = useMemo(() => {
+    const total = allSales.reduce((acc, s) => acc + s.literSold, 0);
+    return { totalVolumeAll: total, avgDailyLiters: total / uniqueDates };
+  }, [allSales, uniqueDates]);
 
   // Active Day Totals for the Shift Section
   const dayTotalLiters = activeDaySales.reduce((acc, s) => acc + s.literSold, 0);

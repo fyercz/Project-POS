@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { OrderAlertBanner } from './components/OrderAlertBanner';
@@ -350,12 +350,24 @@ export default function App() {
 
 
   // Daily Calculations
+  // PENTING (ditemukan lewat laporan nyata pengguna: aplikasi terasa sangat berat setelah
+  // impor data historis multi-tahun, ~2.600+ baris penjualan): App.tsx adalah komponen akar
+  // yang menyimpan SEMUA state, jadi re-render SANGAT sering terjadi (perubahan apa pun di
+  // modal manapun). Tanpa useMemo, ketiga kalkulasi di bawah (masing-masing memindai SELURUH
+  // array `sales`) berjalan ULANG setiap render, walau `sales` itu sendiri tidak berubah -
+  // dgn ribuan baris, ini terasa sbg "berat"/lag. Dibatasi hanya re-hitung saat `sales` atau
+  // `todayStr` benar-benar berubah.
   const todayStr = getTodayDateString();
-  const todaySales = sales.filter((s) => s.transactionDate === todayStr);
+  const todaySales = useMemo(
+    () => sales.filter((s) => s.transactionDate === todayStr),
+    [sales, todayStr]
+  );
 
-  const totalVolumeAll = sales.reduce((acc, s) => acc + s.literSold, 0);
-  const uniqueDatesCount = Array.from(new Set(sales.map((s) => s.transactionDate))).length || 1;
-  const avgDailySalesLiters = totalVolumeAll / uniqueDatesCount;
+  const { totalVolumeAll, avgDailySalesLiters } = useMemo(() => {
+    const total = sales.reduce((acc, s) => acc + s.literSold, 0);
+    const uniqueDates = new Set(sales.map((s) => s.transactionDate)).size || 1;
+    return { totalVolumeAll: total, avgDailySalesLiters: total / uniqueDates };
+  }, [sales]);
 
   // Last meter reading
   // Ambil meter akhir dari transaksi TERBARU (berdasarkan tanggal & jam), bukan urutan array

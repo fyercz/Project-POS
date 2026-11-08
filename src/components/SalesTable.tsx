@@ -122,6 +122,21 @@ export const SalesTable: React.FC<SalesTableProps> = ({
   const [endDate, setEndDate] = useState<string>('');
   const [showCustomDateInputs, setShowCustomDateInputs] = useState<boolean>(false);
 
+  // Paginasi - ditambahkan setelah laporan nyata pengguna: aplikasi terasa sangat berat
+  // setelah impor data historis multi-tahun (~2.600+ baris penjualan). Sebelum ini, SELURUH
+  // baris yang lolos filter dirender sekaligus sebagai elemen DOM tanpa batas - dgn ribuan
+  // baris (apalagi filter default-nya "Semua", tanpa batas tanggal), ini jadi penyebab utama
+  // rasa "berat" (scroll patah-patah, render lambat). 50 baris/halaman cukup utk kebutuhan
+  // harian (jauh lebih dari transaksi 1 hari = 2 shift) tanpa terasa sempit.
+  const ROWS_PER_PAGE = 50;
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  // Kembali ke halaman 1 setiap kali filter berubah - tanpa ini, mengubah filter ke hasil yang
+  // lebih sedikit bisa membuat pengguna "nyangkut" di halaman yang jadi kosong.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedShift, datePreset, startDate, endDate]);
+
   // Column Customization States
   const [visibleColumns, setVisibleColumns] = useState<SalesColumnVisibility>(() => {
     try {
@@ -290,6 +305,14 @@ export const SalesTable: React.FC<SalesTableProps> = ({
       const timeB = new Date(`${b.transactionDate}T${b.time || '00:00'}`).getTime();
       return sortOrder === 'desc' ? timeB - timeA : timeA - timeB;
     });
+
+  // Paginasi: HANYA memotong baris yang dirender sbg tabel - totals/export di bawah tetap
+  // pakai `filteredSales` utuh (SELURUH baris yg lolos filter), bukan `paginatedSales`, supaya
+  // ringkasan & file export tetap mencakup semua data terfilter, bukan cuma halaman yg sedang
+  // dilihat.
+  const totalPages = Math.max(1, Math.ceil(filteredSales.length / ROWS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedSales = filteredSales.slice((safePage - 1) * ROWS_PER_PAGE, safePage * ROWS_PER_PAGE);
 
   // Totals of filtered data
   const totalLiters = filteredSales.reduce((acc, s) => acc + s.literSold, 0);
@@ -858,7 +881,7 @@ export const SalesTable: React.FC<SalesTableProps> = ({
                 </td>
               </tr>
             ) : (
-              filteredSales.map((sale) => (
+              paginatedSales.map((sale) => (
                 <tr key={sale.id} className="hover:bg-slate-50/70 transition-colors">
                   {/* Waktu & Shift */}
                   {visibleColumns.waktuShift && (
@@ -1102,6 +1125,37 @@ export const SalesTable: React.FC<SalesTableProps> = ({
           )}
         </table>
       </div>
+
+      {/* Kontrol Paginasi - hanya tampil kalau ada lebih dari 1 halaman */}
+      {filteredSales.length > 0 && totalPages > 1 && (
+        <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200 bg-slate-50/50 text-xs">
+          <span className="text-slate-500">
+            Menampilkan {(safePage - 1) * ROWS_PER_PAGE + 1}-{Math.min(safePage * ROWS_PER_PAGE, filteredSales.length)} dari{' '}
+            {filteredSales.length} transaksi
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={safePage <= 1}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white cursor-pointer"
+            >
+              ← Sebelumnya
+            </button>
+            <span className="font-semibold text-slate-700 px-2">
+              Halaman {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={safePage >= totalPages}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white cursor-pointer"
+            >
+              Berikutnya →
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Receipt Modal */}
       {selectedReceipt && (
