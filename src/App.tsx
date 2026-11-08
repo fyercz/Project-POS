@@ -25,6 +25,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { StorageService, STORAGE_ERROR_EVENT } from './utils/storage';
 import { IndexedDbService } from './utils/indexedDbService';
+import { calculateProgressiveTankStock, MonthlyTankChange } from './utils/tankStockCalc';
 import { syncSalesToAttendance, recalculateMonthlyPayrolls, findEmployeeByOperatorName, isPayrollLocked } from './utils/attendanceSync';
 import { useAttendancePayrollLogic } from './hooks/useAttendancePayrollLogic';
 import { useExpenseLogic } from './hooks/useExpenseLogic';
@@ -881,7 +882,16 @@ export default function App() {
     let allPayrolls = [...payrolls];
     let allAttendance = [...attendance];
     let allPriceHistory = [...priceHistory];
-    let netTankStockChange = 0;
+    // PENTING (ditemukan lewat laporan nyata pengguna: stok tangki "menyangkut" tepat di
+    // kapasitas tangki setelah impor 44 bulan historis): dulu perubahan tiap bulan dijumlah
+    // dulu jadi SATU angka (netTankStockChange), baru dibatasi ke [0, kapasitas] SEKALI di
+    // akhir. Untuk tangki kecil dgn throughput bulanan tinggi (mis. 3,5 KL tapi jual
+    // 6.000-9.000 L/bulan), jumlah kumulatif 44 bulan PASTI jauh melebihi kapasitas tangki -
+    // hasilnya selalu "mentok" tepat di kapasitas, kehilangan semua makna. Sekarang stok
+    // dihitung PROGRESIF per bulan, dibatasi [0, kapasitas] di SETIAP langkah - persis seperti
+    // tangki fisik sungguhan yang tidak mungkin melebihi kapasitas atau negatif di titik waktu
+    // manapun, bukan cuma di akhir.
+    const tankChanges: MonthlyTankChange[] = [];
 
     batches.forEach((batchData) => {
       const targetMonth = batchData.targetMonth;
@@ -1268,12 +1278,15 @@ export default function App() {
       }
 
       // 6. Tank change (Pasokan DO masuk, Penjualan keluar, Losses/susut fisik keluar)
+      // Dibatasi [0, kapasitas] SETIAP bulan (bukan cuma di akhir) - lihat catatan lengkap di
+      // deklarasi runningTankStock soal kenapa ini penting.
       const mode = batchData.tankSyncMode || (batchData.syncTankStock ? 'FULL_MUTATION' : 'NONE');
-      if (mode === 'FULL_MUTATION') {
-        netTankStockChange += (batchData.totalDOLiters - batchData.totalLitersSold - monthLossLiters);
-      } else if (mode === 'LOSSES_ONLY') {
-        netTankStockChange -= monthLossLiters;
-      }
+      tankChanges.push({
+        mode,
+        totalDOLiters: batchData.totalDOLiters,
+        totalLitersSold: batchData.totalLitersSold,
+        lossLiters: monthLossLiters,
+      });
 
       // 7. Price History
       const existingHist = allPriceHistory.find((h) => h.effectiveDate.startsWith(targetMonth));
@@ -1320,10 +1333,13 @@ export default function App() {
     setPriceHistory(allPriceHistory);
     StorageService.setPriceHistory(allPriceHistory);
 
-    // Update Tank if net change exists
-    if (netTankStockChange !== 0) {
+    // Update Tank - pakai calculateProgressiveTankStock (src/utils/tankStockCalc.ts, teruji
+    // unit test) yang membatasi [0, kapasitas] di SETIAP bulan, bukan cuma di akhir. Lihat
+    // catatan lengkap di file itu soal bug nyata yang mendasari pendekatan ini.
+    const tankWasTouched = tankChanges.some((c) => c.mode !== 'NONE');
+    if (tankWasTouched) {
       setTank((prev) => {
-        const nextStock = Math.min(prev.totalCapacityLiters, Math.max(0, prev.currentStockLiters + netTankStockChange));
+        const nextStock = calculateProgressiveTankStock(prev.currentStockLiters, prev.totalCapacityLiters, tankChanges);
         const updated = { ...prev, currentStockLiters: nextStock };
         StorageService.setTankConfig(updated);
         return updated;
