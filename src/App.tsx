@@ -24,6 +24,7 @@ import { AttendancePayrollView } from './components/AttendancePayrollView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { StorageService, STORAGE_ERROR_EVENT } from './utils/storage';
+import { IndexedDbService } from './utils/indexedDbService';
 import { syncSalesToAttendance, recalculateMonthlyPayrolls, findEmployeeByOperatorName, isPayrollLocked } from './utils/attendanceSync';
 import { useAttendancePayrollLogic } from './hooks/useAttendancePayrollLogic';
 import { useExpenseLogic } from './hooks/useExpenseLogic';
@@ -55,12 +56,23 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>(() => StorageService.getProducts());
   const [tank, setTank] = useState<TankConfig>(() => StorageService.getTankConfig());
   const [priceHistory, setPriceHistory] = useState<PriceHistory[]>(() => StorageService.getPriceHistory());
+  // `sales`/`attendance` TETAP diinisialisasi dari localStorage dulu (persis seperti sebelum
+  // migrasi IndexedDB ini ada) - BUKAN array kosong. Ini sengaja menghindari perlunya layar
+  // "loading" terpisah di awal (localStorage selalu sinkron/instan): paint pertama tetap
+  // identik seperti sebelumnya, lalu digantikan/digabung dengan data IndexedDB yang lebih
+  // akurat lewat useEffect di bawah, begitu proses migrasi/pembacaan IndexedDB selesai (lihat
+  // salesAttendanceStorageMode & efek terkait).
   const [sales, setSales] = useState<SaleRecord[]>(() => StorageService.getSales());
   const [purchases, setPurchases] = useState<PurchaseOrder[]>(() => StorageService.getPurchases());
   const [soundings, setSoundings] = useState<SoundingRecord[]>(() => StorageService.getSoundings());
   const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => StorageService.getExpenses());
   const [employees, setEmployees] = useState<Employee[]>(() => StorageService.getEmployees());
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => StorageService.getAttendance());
+  // 'pending': belum tahu IndexedDB tersedia/termigrasi atau tidak - efek auto-simpan sales/
+  // attendance di bawah SENGAJA tidak menulis ke mana pun selama status ini, supaya tidak
+  // salah menulis ke localStorage utk data yang nanti ternyata harus masuk IndexedDB (atau
+  // sebaliknya). Lihat docs/REKOMENDASI_ARSITEKTUR.md utk latar belakang migrasi parsial ini.
+  const [salesAttendanceStorageMode, setSalesAttendanceStorageMode] = useState<'pending' | 'indexeddb' | 'localstorage'>('pending');
   const [payrolls, setPayrolls] = useState<PayrollRecord[]>(() => StorageService.getPayrolls());
 
   // Navigation Tab & Mobile Drawer State
@@ -137,9 +149,49 @@ export default function App() {
     StorageService.setPriceHistory(priceHistory);
   }, [priceHistory]);
 
+  // Dijalankan SEKALI saat aplikasi dibuka: tentukan apakah sales/attendance sudah pernah
+  // dimigrasi ke IndexedDB (atau migrasikan sekarang kalau belum, dgn verifikasi - lihat
+  // IndexedDbService.loadSalesAndAttendance). Hasil digabung (BUKAN menimpa total) ke state
+  // yang sudah ada - menjaga dari race condition kalau pengguna sempat menambah data PAS di
+  // jeda singkat sebelum pemeriksaan ini selesai (lihat merge by-id di bawah).
   useEffect(() => {
-    StorageService.setSales(sales);
-  }, [sales]);
+    let cancelled = false;
+    (async () => {
+      const result = await IndexedDbService.loadSalesAndAttendance();
+      if (cancelled) return;
+      if (result.usingIndexedDb) {
+        setSales((current) => {
+          const loadedIds = new Set(result.sales.map((s) => s.id));
+          const extraFromCurrent = current.filter((s) => !loadedIds.has(s.id));
+          return [...result.sales, ...extraFromCurrent];
+        });
+        setAttendance((current) => {
+          const loadedIds = new Set(result.attendance.map((a) => a.id));
+          const extraFromCurrent = current.filter((a) => !loadedIds.has(a.id));
+          return [...result.attendance, ...extraFromCurrent];
+        });
+      }
+      // usingIndexedDb === false: state sales/attendance yg sudah diinisialisasi dari
+      // localStorage di awal SUDAH benar, tidak perlu diubah - cukup tentukan mode agar efek
+      // auto-simpan di bawah tahu harus menulis ke mana.
+      setSalesAttendanceStorageMode(result.usingIndexedDb ? 'indexeddb' : 'localstorage');
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (salesAttendanceStorageMode === 'pending') return; // lihat catatan di deklarasi state
+    if (salesAttendanceStorageMode === 'indexeddb') {
+      IndexedDbService.replaceAllSales(sales).catch((err) =>
+        console.error('Gagal menyimpan sales ke IndexedDB:', err)
+      );
+    } else {
+      StorageService.setSales(sales);
+    }
+  }, [sales, salesAttendanceStorageMode]);
 
   useEffect(() => {
     StorageService.setPurchases(purchases);
@@ -158,8 +210,15 @@ export default function App() {
   }, [employees]);
 
   useEffect(() => {
-    StorageService.setAttendance(attendance);
-  }, [attendance]);
+    if (salesAttendanceStorageMode === 'pending') return;
+    if (salesAttendanceStorageMode === 'indexeddb') {
+      IndexedDbService.replaceAllAttendance(attendance).catch((err) =>
+        console.error('Gagal menyimpan attendance ke IndexedDB:', err)
+      );
+    } else {
+      StorageService.setAttendance(attendance);
+    }
+  }, [attendance, salesAttendanceStorageMode]);
 
   useEffect(() => {
     StorageService.setPayrolls(payrolls);
@@ -678,7 +737,6 @@ export default function App() {
     if (syncAttendance && importedSales.length > 0) {
       const syncResult = syncSalesToAttendance(importedSales, attendance, employees);
       setAttendance(syncResult.updatedAttendance);
-      StorageService.setAttendance(syncResult.updatedAttendance);
     }
 
     const totalImportLitersSold = importedSales.reduce((acc, s) => acc + s.literSold, 0);
@@ -1242,7 +1300,6 @@ export default function App() {
       (a, b) => b.transactionDate.localeCompare(a.transactionDate) || (b.time || '').localeCompare(a.time || '')
     );
     setSales(allSales);
-    StorageService.setSales(allSales);
 
     // Save Purchases
     setPurchases(allPurchases);
@@ -1258,7 +1315,6 @@ export default function App() {
 
     // Save Attendance
     setAttendance(allAttendance);
-    StorageService.setAttendance(allAttendance);
 
     // Save Price History
     setPriceHistory(allPriceHistory);
@@ -1437,12 +1493,10 @@ export default function App() {
         return sale;
       });
       setSales(updatedSales);
-      StorageService.setSales(updatedSales);
 
       // Sinkronisasi data absensi & penggajian jika ada perubahan
       const syncResult = syncSalesToAttendance(updatedSales, attendance, employees, targetMonth);
       setAttendance(syncResult.updatedAttendance);
-      StorageService.setAttendance(syncResult.updatedAttendance);
 
       const updatedPayrolls = recalculateMonthlyPayrolls(syncResult.updatedAttendance, employees, payrolls, targetMonth);
       setPayrolls(updatedPayrolls);
@@ -1831,7 +1885,6 @@ export default function App() {
         const remainingPayrolls = payrolls.filter((p) => p.month !== targetMonthStr);
 
         setSales(remainingSales);
-        StorageService.setSales(remainingSales);
 
         setPurchases(remainingPurchases);
         StorageService.setPurchases(remainingPurchases);
@@ -1840,7 +1893,6 @@ export default function App() {
         StorageService.setExpenses(remainingExpenses);
 
         setAttendance(remainingAttendance);
-        StorageService.setAttendance(remainingAttendance);
 
         setPayrolls(remainingPayrolls);
         StorageService.setPayrolls(remainingPayrolls);
