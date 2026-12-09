@@ -46,6 +46,7 @@ import {
   formatMonthYear,
   getTodayDateString,
 } from '../utils/formatters';
+import { TaxReportView } from './TaxReportView';
 
 interface SummaryReportViewProps {
   sales: SaleRecord[];
@@ -68,7 +69,7 @@ export const SummaryReportView: React.FC<SummaryReportViewProps> = ({
   onOpenHistoricalBatchModal,
   onDeleteMonthData,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [activeSubTab, setActiveSubTab] = useState<'MONTHLY' | 'YEARLY' | 'PAJAK'>('MONTHLY');
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [selectedMonthIndex, setSelectedMonthIndex] = useState<number>(() => new Date().getMonth()); // 0 = Jan
   const [hoveredDailyItem, setHoveredDailyItem] = useState<{
@@ -592,9 +593,22 @@ export const SummaryReportView: React.FC<SummaryReportViewProps> = ({
             <CalendarDays className="w-4 h-4" />
             <span>Summary Tahunan (Yearly)</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('PAJAK')}
+            className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeSubTab === 'PAJAK'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Landmark className="w-4 h-4" />
+            <span>Laporan Pajak Badan</span>
+          </button>
         </div>
 
         {/* Date & Period Controls */}
+        {activeSubTab !== 'PAJAK' && (
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto justify-between md:justify-end">
           {activeSubTab === 'MONTHLY' ? (
             <div className="flex items-center space-x-1.5 bg-slate-50 border border-slate-200 rounded-xl p-1">
@@ -706,6 +720,7 @@ export const SummaryReportView: React.FC<SummaryReportViewProps> = ({
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* ========================================================================= */}
@@ -2032,6 +2047,20 @@ export const SummaryReportView: React.FC<SummaryReportViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SECTION 3: ESTIMASI LAPORAN PAJAK BADAN (PPh BADAN)                        */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'PAJAK' && (
+        <TaxReportView
+          sales={sales}
+          expenses={expenses}
+          profile={profile}
+          selectedYear={selectedYear}
+          availableYears={availableYears}
+          onSelectYear={setSelectedYear}
+        />
       )}
     </div>
   );
