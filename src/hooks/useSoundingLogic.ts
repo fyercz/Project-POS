@@ -59,6 +59,38 @@ export function useSoundingLogic({
 }: UseSoundingLogicParams) {
   const fuelVarianceDeps = { products, priceHistory, sales, setExpenses };
 
+  const soundKey = (r: Pick<SoundingRecord, 'date' | 'time'>) => `${r.date}T${r.time || '00:00'}`;
+
+  // Cari sounding paling baru (berdasarkan tanggal & jam) dari sebuah daftar. Dipakai untuk
+  // menyinkronkan ulang metadata tera tangki (lastSoundingDate/lastSoundingLiters) setiap kali
+  // sounding yang SEBELUMNYA jadi acuan tangki dihapus atau diedit sehingga tak lagi terbaru.
+  const findLatestSounding = (list: SoundingRecord[]): SoundingRecord | null =>
+    list.reduce<SoundingRecord | null>((acc, s) => (!acc || soundKey(s) > soundKey(acc) ? s : acc), null);
+
+  // Apakah sebuah record sounding adalah sumber data lastSoundingDate/lastSoundingLiters tangki
+  // SAAT INI? Dicocokkan lewat tanggal+volume karena TankConfig tidak menyimpan id sounding asal
+  // (lastSoundingDate/Liters juga diisi dari alur penjualan & penerimaan DO, bukan eksklusif modul
+  // sounding ini).
+  const isTankSyncedFrom = (record: SoundingRecord) =>
+    record.date === tank.lastSoundingDate && record.calculatedLiters === tank.lastSoundingLiters;
+
+  // Setelah sounding sumber acuan tangki hilang (dihapus, atau diedit jadi tak lagi terbaru),
+  // sinkronkan ulang tangki ke sounding terbaru yang MASIH TERSISA. Stok saat ini (currentStockLiters)
+  // hanya ikut disesuaikan bila sebelumnya memang masih persis mengikuti sounding yang hilang itu -
+  // bila sudah berubah oleh transaksi sesudahnya, jangan ditimpa/ditebak.
+  const resyncTankAfterLatestSoundingChanged = (remainingSoundings: SoundingRecord[], removedRecord: SoundingRecord) => {
+    const newLatest = findLatestSounding(remainingSoundings);
+    setTank((prev) => ({
+      ...prev,
+      lastSoundingDate: newLatest ? newLatest.date : '',
+      lastSoundingLiters: newLatest ? newLatest.calculatedLiters : undefined,
+      currentStockLiters:
+        newLatest && prev.currentStockLiters === removedRecord.calculatedLiters
+          ? newLatest.calculatedLiters
+          : prev.currentStockLiters,
+    }));
+  };
+
   const handleEditSounding = (sounding: SoundingRecord) => {
     setEditingSounding(sounding);
     setIsSoundingModalOpen(true);
@@ -67,7 +99,6 @@ export function useSoundingLogic({
   const handleSaveSounding = (recordData: Omit<SoundingRecord, 'id'>, newStockLiters: number, editingId?: string) => {
     const idToUpdate = editingId || editingSounding?.id;
     const finalRecordId = idToUpdate || `snd-${Date.now()}`;
-    const soundKey = (r: Pick<SoundingRecord, 'date' | 'time'>) => `${r.date}T${r.time || '00:00'}`;
 
     // Hanya terapkan ke stok tangki SAAT INI bila record ini adalah sounding PALING BARU
     // (berdasarkan tanggal & jam). Mengedit sounding lama (mis. koreksi typo bulan lalu) tidak
@@ -78,7 +109,8 @@ export function useSoundingLogic({
     if (idToUpdate) {
       // Pertahankan status "dikecualikan dari beban otomatis" bila sebelumnya sudah ditetapkan,
       // supaya mengedit angka sounding tidak diam-diam memunculkan lagi beban yang sengaja dihapus.
-      const prevExcluded = soundings.find((s) => s.id === idToUpdate)?.varianceExpenseExcluded;
+      const prevRecord = soundings.find((s) => s.id === idToUpdate);
+      const prevExcluded = prevRecord?.varianceExpenseExcluded;
       const updated = soundings.map((s) =>
         s.id === idToUpdate ? { ...recordData, id: idToUpdate, varianceExpenseExcluded: prevExcluded } : s
       );
@@ -90,6 +122,12 @@ export function useSoundingLogic({
           lastSoundingDate: recordData.date,
           lastSoundingLiters: recordData.calculatedLiters,
         }));
+      } else if (prevRecord && isTankSyncedFrom(prevRecord)) {
+        // Record ini SEBELUMNYA jadi sumber acuan tangki (lastSoundingDate/Liters), tapi hasil
+        // edit (mis. tanggal dikoreksi mundur) membuatnya tak lagi yang terbaru. Tanpa ini,
+        // tangki akan tetap menunjuk ke versi LAMA record yang sudah tidak berlaku - persis bug
+        // yang dilaporkan: "history stok total tidak berubah" saat sounding diedit.
+        resyncTankAfterLatestSoundingChanged(updated, prevRecord);
       }
       setEditingSounding(null);
     } else {
@@ -123,9 +161,19 @@ export function useSoundingLogic({
   };
 
   const handleDeleteSounding = (soundingId: string) => {
-    setSoundings(soundings.filter((s) => s.id !== soundingId));
+    const target = soundings.find((s) => s.id === soundingId);
+    const remaining = soundings.filter((s) => s.id !== soundingId);
+    setSoundings(remaining);
     // Hapus juga catatan pembukuan otomatis yang terkait dengan sounding ini
     setExpenses((prev) => prev.filter((e) => e.sourceReferenceId !== soundingId));
+
+    // Bug dilaporkan pengguna: "ketika data sounding stik dihapus ... maka history stok total
+    // tidak berubah". Dulu handler ini TIDAK PERNAH memanggil setTank, sehingga menghapus
+    // sounding yang jadi acuan tera terakhir tangki meninggalkan tangki menunjuk ke data yang
+    // sudah tidak ada. Sinkronkan ulang ke sounding terbaru yang tersisa bila perlu.
+    if (target && isTankSyncedFrom(target)) {
+      resyncTankAfterLatestSoundingChanged(remaining, target);
+    }
   };
 
   // Hapus semua sounding pada SATU bulan tertentu (format YYYY-MM). Dulu terkunci ke "Agustus"
@@ -163,12 +211,15 @@ export function useSoundingLogic({
         setSales((prev) =>
           prev.map((s) => (s.soundingRecordId && removedIds.has(s.soundingRecordId) ? { ...s, soundingRecordId: undefined } : s))
         );
-        if (inMonth(tank.lastSoundingDate)) {
-          const remainingDates = soundings
-            .filter((s) => !removedIds.has(s.id))
-            .map((s) => s.date)
-            .sort();
-          setTank((prev) => ({ ...prev, lastSoundingDate: remainingDates[remainingDates.length - 1] || '' }));
+        // Sinkronkan ulang tera terakhir tangki bila record yang jadi SUMBER acuannya ikut
+        // terhapus bulan ini - dulu hanya lastSoundingDate yang disentuh (itu pun cuma diisi
+        // ulang dari tanggal, bukan dicocokkan ke sounding yang benar), lastSoundingLiters &
+        // currentStockLiters sama sekali tidak ikut disinkronkan (bug yang sama dgn
+        // handleDeleteSounding).
+        const removedSource = monthSoundings.find((s) => isTankSyncedFrom(s));
+        if (removedSource) {
+          const remaining = soundings.filter((s) => !removedIds.has(s.id));
+          resyncTankAfterLatestSoundingChanged(remaining, removedSource);
         }
       },
     });
