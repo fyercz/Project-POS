@@ -75,18 +75,34 @@ export function useSoundingLogic({
     record.date === tank.lastSoundingDate && record.calculatedLiters === tank.lastSoundingLiters;
 
   // Setelah sounding sumber acuan tangki hilang (dihapus, atau diedit jadi tak lagi terbaru),
-  // sinkronkan ulang tangki ke sounding terbaru yang MASIH TERSISA. Stok saat ini (currentStockLiters)
-  // hanya ikut disesuaikan bila sebelumnya memang masih persis mengikuti sounding yang hilang itu -
-  // bila sudah berubah oleh transaksi sesudahnya, jangan ditimpa/ditebak.
+  // sinkronkan ulang tangki ke sounding terbaru yang MASIH TERSISA.
+  //
+  // PENTING soal NILAI STOK yang dipakai (bug dilaporkan pengguna: "ketika dihapus hasil
+  // sticknya, stocknya tidak kembali ke asal"):
+  //  - Bila sounding (atau record lain) yang TERSISA benar-benar lebih baru dari posisi
+  //    kronologis sounding yang hilang, nilai calculatedLiters-nya SAH dipakai apa adanya -
+  //    sounding itu sendiri sudah memperhitungkan semua transaksi s.d. tanggalnya sendiri.
+  //  - TAPI bila tidak ada yang lebih baru (kasus paling umum: menghapus sounding yang memang
+  //    PALING BARU, atau satu-satunya) - sounding/record yang tersisa, kalau ada, PASTI lebih
+  //    LAMA dan karenanya SUDAH USANG: nilainya tidak memperhitungkan penjualan/DO yang terjadi
+  //    SESUDAHNYA tapi SEBELUM sounding yang hilang itu disimpan. Memakai nilai itu akan
+  //    menghapus jejak transaksi sah yang terjadi di antaranya.
+  //    Acuan yang BENAR untuk kasus ini adalah systemStockLiters milik record yang
+  //    hilang/diedit itu SENDIRI - snapshot stok sistem persis SEBELUM sounding itu diterapkan
+  //    (diisi dari tank.currentStockLiters saat disimpan, lihat SoundingLogModal.tsx). Inilah
+  //    "asal" yang dimaksud pengguna.
   const resyncTankAfterLatestSoundingChanged = (remainingSoundings: SoundingRecord[], removedRecord: SoundingRecord) => {
     const newLatest = findLatestSounding(remainingSoundings);
+    const newLatestIsGenuinelyNewer = !!newLatest && soundKey(newLatest) > soundKey(removedRecord);
     setTank((prev) => ({
       ...prev,
       lastSoundingDate: newLatest ? newLatest.date : '',
       lastSoundingLiters: newLatest ? newLatest.calculatedLiters : undefined,
       currentStockLiters:
-        newLatest && prev.currentStockLiters === removedRecord.calculatedLiters
-          ? newLatest.calculatedLiters
+        prev.currentStockLiters === removedRecord.calculatedLiters
+          ? newLatestIsGenuinelyNewer
+            ? newLatest!.calculatedLiters
+            : removedRecord.systemStockLiters
           : prev.currentStockLiters,
     }));
   };

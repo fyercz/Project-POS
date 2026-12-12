@@ -136,13 +136,26 @@ describe('useSoundingLogic', () => {
       expect(expensesResult[0].id).toBe('exp2');
     });
 
-    // Bug dilaporkan pengguna: "ketika data sounding stik dihapus atau diedit maka history
-    // stok total tidak berubah" - handleDeleteSounding dulu TIDAK PERNAH memanggil setTank sama
-    // sekali, sehingga tank.lastSoundingDate/lastSoundingLiters/currentStockLiters tetap menunjuk
-    // ke sounding yang sudah dihapus selamanya.
-    it('menghapus sounding yang menjadi SUMBER data tera terakhir tangki, menyinkronkan ulang tangki ke sounding terbaru berikutnya yang tersisa', () => {
+    // Bug dilaporkan pengguna (ronde 1): "ketika data sounding stik dihapus atau diedit maka
+    // history stok total tidak berubah" - handleDeleteSounding dulu TIDAK PERNAH memanggil
+    // setTank sama sekali.
+    //
+    // Bug dilaporkan pengguna (ronde 2, setelah perbaikan ronde 1): "ketika dihapus hasil
+    // sticknya, stocknya tidak kembali ke asal" - perbaikan ronde 1 memang sudah memanggil
+    // setTank, TAPI salah pakai acuan: mengembalikan stok ke calculatedLiters sounding LAIN yang
+    // lebih LAMA (snd-old, 2800), padahal itu NILAI USANG yang tidak memperhitungkan
+    // penjualan/DO yang terjadi di antara snd-old dan snd-latest. Acuan yang benar adalah
+    // systemStockLiters milik snd-latest SENDIRI (3100 di sini, sengaja dibuat beda dari semua
+    // angka lain di test ini supaya jelas angka mana yang benar-benar dipakai).
+    it('menghapus sounding yang menjadi SUMBER tera terakhir tangki: metadata tera ikut ke sounding LAMA yang tersisa, TAPI nilai stok kembali ke systemStockLiters milik sounding yang dihapus (asalnya), BUKAN ke calculatedLiters sounding lama itu', () => {
       const older = makeSounding({ id: 'snd-old', date: '2026-10-10', time: '10:00', calculatedLiters: 2800 });
-      const latest = makeSounding({ id: 'snd-latest', date: '2026-10-15', time: '19:00', calculatedLiters: 2950 });
+      const latest = makeSounding({
+        id: 'snd-latest',
+        date: '2026-10-15',
+        time: '19:00',
+        calculatedLiters: 2950,
+        systemStockLiters: 3100, // stok sistem SEBELUM sounding ini diterapkan - inilah "asal"-nya
+      });
       const tankSyncedToLatest: TankConfig = {
         ...tank,
         currentStockLiters: 2950,
@@ -155,13 +168,22 @@ describe('useSoundingLogic', () => {
       expect(setTank).toHaveBeenCalled();
       const updater = setTank.mock.calls[0][0];
       const result = updater(tankSyncedToLatest);
+      // Metadata "tera terakhir" (murni informatif) boleh jatuh ke sounding lama yang tersisa...
       expect(result.lastSoundingDate).toBe('2026-10-10');
       expect(result.lastSoundingLiters).toBe(2800);
-      expect(result.currentStockLiters).toBe(2800);
+      // ...tapi NILAI STOK HIDUP harus kembali ke asal (systemStockLiters milik snd-latest), BUKAN
+      // ke 2800 (nilai usang milik snd-old yang akan menghapus transaksi sah di antara keduanya).
+      expect(result.currentStockLiters).toBe(3100);
     });
 
-    it('menghapus SATU-SATUNYA sounding (sumber tera terakhir) mengosongkan metadata tera tangki tanpa menebak-nebak stok baru', () => {
-      const only = makeSounding({ id: 'snd-only', date: '2026-10-15', time: '19:00', calculatedLiters: 2950 });
+    it('menghapus SATU-SATUNYA sounding (sumber tera terakhir) mengosongkan metadata tera tangki DAN mengembalikan stok ke systemStockLiters (asal sebelum sounding ini diterapkan) - persis laporan pengguna "stocknya tidak kembali ke asal"', () => {
+      const only = makeSounding({
+        id: 'snd-only',
+        date: '2026-10-15',
+        time: '19:00',
+        calculatedLiters: 2950,
+        systemStockLiters: 3200, // stok asal sebelum sounding ini masuk
+      });
       const tankSyncedToOnly: TankConfig = {
         ...tank,
         currentStockLiters: 2950,
@@ -176,7 +198,7 @@ describe('useSoundingLogic', () => {
       const result = updater(tankSyncedToOnly);
       expect(result.lastSoundingDate).toBe('');
       expect(result.lastSoundingLiters).toBeUndefined();
-      expect(result.currentStockLiters).toBe(2950); // tidak ditebak, tetap di nilai live terakhir
+      expect(result.currentStockLiters).toBe(3200); // kembali ke asal, bukan tetap nyangkut di 2950
     });
 
     it('menghapus sounding LAMA (bukan sumber tera terakhir tangki saat ini) TIDAK menyentuh tangki', () => {
