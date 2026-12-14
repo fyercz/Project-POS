@@ -86,9 +86,15 @@ export const SoundingLogModal: React.FC<SoundingLogModalProps> = ({
   if (!isOpen) return null;
 
   const handleStickChange = (cm: number) => {
-    setStickDipCm(cm);
-    // Auto-calculate liters from stick cm (1 cm = 21 L)
-    const liters = Math.min(tank.totalCapacityLiters, Math.round(cm * LITERS_PER_CM));
+    // Celah ditemukan lewat audit pembatas input (diminta pengguna): sebelum ini, tinggi celup
+    // minus (operator salah ketik, mis. "-10") diteruskan apa adanya - hasil literisasinya ikut
+    // minus dan ujung-ujungnya currentStockLiters tangki bisa jadi NEGATIF. Klem dulu di cm (0-200,
+    // 200 cm = batas atas wajar tangki pendam modular) SEBELUM dikonversi ke liter.
+    const safeCm = Math.min(200, Math.max(0, cm));
+    setStickDipCm(safeCm);
+    // Auto-calculate liters from stick cm (1 cm = 21 L) - klem juga di liter (bukan cuma cm) karena
+    // pembulatan Math.round(cm * 21) tetap bisa sedikit melebihi kapasitas pas di ambang batas.
+    const liters = Math.min(tank.totalCapacityLiters, Math.max(0, Math.round(safeCm * LITERS_PER_CM)));
     setCalculatedLiters(liters);
   };
 
@@ -309,7 +315,13 @@ export const SoundingLogModal: React.FC<SoundingLogModalProps> = ({
                     required
                     value={calculatedLiters}
                     onChange={(e) => {
-                      const val = parseFloat(e.target.value) || 0;
+                      // Celah yang sama seperti handleStickChange di atas, tapi di sini LEBIH
+                      // riskan: field ini TIDAK PUNYA klem sama sekali sebelumnya (atribut HTML
+                      // min/max di atas murni kosmetik - form-nya pakai noValidate), jadi nilai
+                      // negatif ATAU melebihi kapasitas tangki bisa langsung tersimpan sebagai
+                      // currentStockLiters lewat handleSaveSounding (yang juga tanpa klem).
+                      const rawVal = parseFloat(e.target.value) || 0;
+                      const val = Math.min(tank.totalCapacityLiters, Math.max(0, rawVal));
                       setCalculatedLiters(val);
                       setStickDipCm(Math.round((val / LITERS_PER_CM) * 10) / 10);
                     }}

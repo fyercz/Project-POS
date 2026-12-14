@@ -138,6 +138,41 @@ describe('useSoundingLogic', () => {
       const result: SoundingRecord[] = setSoundings.mock.calls[0][0];
       expect(result[0].varianceExpenseExcluded).toBe(true);
     });
+
+    // Audit pembatas input (diminta pengguna: "apakah terdapat pembatas untuk mencegah agar data
+    // yang diinput tidak melewati batas... tidak kurang dari 0 dan tidak lebih dari [kapasitas]").
+    // Klem di SoundingLogModal.tsx/SalesEntryModal.tsx sudah menutup celah di sisi form, tapi hook
+    // ini WAJIB punya klem pertahanan sendiri (defense-in-depth) - tank fixture berkapasitas 5000 L.
+    it('mengklem newStockLiters yang MELEBIHI kapasitas tangki (mis. data lama/bypass UI) ke batas atas', () => {
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [] });
+      hook.handleSaveSounding(makeSounding({ calculatedLiters: 9999 }), 9999);
+      const updater = setTank.mock.calls[0][0];
+      const result = updater(tank);
+      expect(result.currentStockLiters).toBe(5000);
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({ newStockLiters: 5000 })
+      );
+    });
+
+    it('mengklem newStockLiters yang NEGATIF (mis. data lama/bypass UI) ke batas bawah 0', () => {
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [] });
+      hook.handleSaveSounding(makeSounding({ calculatedLiters: -50 }), -50);
+      const updater = setTank.mock.calls[0][0];
+      const result = updater(tank);
+      expect(result.currentStockLiters).toBe(0);
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({ newStockLiters: 0 })
+      );
+    });
+
+    it('mengklem newStockLiters saat MENGEDIT sounding terbaru, bukan cuma saat membuat baru', () => {
+      const existing = makeSounding();
+      const { hook, setTank } = setup({ soundings: [existing], editingSounding: existing });
+      hook.handleSaveSounding({ ...existing, calculatedLiters: 6000 }, 6000, 'snd1');
+      const updater = setTank.mock.calls[0][0];
+      const result = updater(tank);
+      expect(result.currentStockLiters).toBe(5000);
+    });
   });
 
   describe('handleDeleteSounding', () => {
@@ -251,6 +286,32 @@ describe('useSoundingLogic', () => {
       hook.handleDeleteSounding('snd-old');
       expect(setTank).not.toHaveBeenCalled();
       expect(logTankStockChange).not.toHaveBeenCalled();
+    });
+
+    // Audit pembatas input (diminta pengguna) - jalur resync-setelah-hapus punya sumber nilai
+    // SENDIRI (systemStockLiters milik record yang dihapus), terpisah dari handleSaveSounding, jadi
+    // perlu dibuktikan terpisah juga. Skenario: data LAMA yang sudah kepalang tersimpan sebelum
+    // perbaikan klem ini ada (mis. systemStockLiters negatif dari bug lama) tidak boleh ikut
+    // "menulari" stok tangki saat sounding itu dihapus.
+    it('tetap mengklem stok ke [0, kapasitas] saat resync-setelah-hapus memakai systemStockLiters data LAMA yang di luar batas', () => {
+      const only = makeSounding({
+        id: 'snd-only',
+        date: '2026-10-15',
+        time: '19:00',
+        calculatedLiters: 2950,
+        systemStockLiters: -500, // data lama cacat (sebelum ada klem di SoundingLogModal.tsx)
+      });
+      const tankSyncedToOnly: TankConfig = {
+        ...tank,
+        currentStockLiters: 2950,
+        lastSoundingDate: '2026-10-15',
+        lastSoundingLiters: 2950,
+      };
+      const { hook, setTank } = setup({ soundings: [only], tank: tankSyncedToOnly });
+      hook.handleDeleteSounding('snd-only');
+      const updater = setTank.mock.calls[0][0];
+      const result = updater(tankSyncedToOnly);
+      expect(result.currentStockLiters).toBe(0);
     });
   });
 

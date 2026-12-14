@@ -62,6 +62,15 @@ export function useSoundingLogic({
 }: UseSoundingLogicParams) {
   const fuelVarianceDeps = { products, priceHistory, sales, setExpenses };
 
+  // Klem pertahanan TERAKHIR (audit pembatas input, diminta pengguna) - dipasang di SEMUA titik
+  // setTank di hook ini, terlepas dari klem yang sudah dipasang di sumbernya (SoundingLogModal.tsx/
+  // SalesEntryModal.tsx). Dua alasan: (1) data lama yang SUDAH tersimpan sebelum perbaikan ini ada
+  // kemungkinan masih mengandung nilai di luar batas (mis. record sounding minus dari sebelum
+  // perbaikan), dan nilai itu dipakai lagi lewat `removedRecord.systemStockLiters`/
+  // `newLatest.calculatedLiters` saat resync; (2) prinsip defense-in-depth - jangan andalkan HANYA
+  // klem di satu lapisan UI.
+  const clampToTankRange = (liters: number) => Math.min(tank.totalCapacityLiters, Math.max(0, liters));
+
   const soundKey = (r: Pick<SoundingRecord, 'date' | 'time'>) => `${r.date}T${r.time || '00:00'}`;
 
   // Cari sounding paling baru (berdasarkan tanggal & jam) dari sebuah daftar. Dipakai untuk
@@ -98,12 +107,13 @@ export function useSoundingLogic({
     const newLatest = findLatestSounding(remainingSoundings);
     const newLatestIsGenuinelyNewer = !!newLatest && soundKey(newLatest) > soundKey(removedRecord);
     const previousStockLiters = tank.currentStockLiters;
-    const nextStockLiters =
+    const nextStockLiters = clampToTankRange(
       previousStockLiters === removedRecord.calculatedLiters
         ? newLatestIsGenuinelyNewer
           ? newLatest!.calculatedLiters
           : removedRecord.systemStockLiters
-        : previousStockLiters;
+        : previousStockLiters
+    );
     setTank((prev) => ({
       ...prev,
       lastSoundingDate: newLatest ? newLatest.date : '',
@@ -129,6 +139,9 @@ export function useSoundingLogic({
   const handleSaveSounding = (recordData: Omit<SoundingRecord, 'id'>, newStockLiters: number, editingId?: string) => {
     const idToUpdate = editingId || editingSounding?.id;
     const finalRecordId = idToUpdate || `snd-${Date.now()}`;
+    // Klem pertahanan terakhir - lihat catatan clampToTankRange di atas. `newStockLiters` datang
+    // dari form (SoundingLogModal.tsx), yang sudah diklem di sisi UI, tapi jangan andalkan itu saja.
+    const safeNewStockLiters = clampToTankRange(newStockLiters);
 
     // Hanya terapkan ke stok tangki SAAT INI bila record ini adalah sounding PALING BARU
     // (berdasarkan tanggal & jam). Mengedit sounding lama (mis. koreksi typo bulan lalu) tidak
@@ -149,7 +162,7 @@ export function useSoundingLogic({
         const previousStockLiters = tank.currentStockLiters;
         setTank((prev) => ({
           ...prev,
-          currentStockLiters: newStockLiters,
+          currentStockLiters: safeNewStockLiters,
           lastSoundingDate: recordData.date,
           lastSoundingLiters: recordData.calculatedLiters,
         }));
@@ -157,7 +170,7 @@ export function useSoundingLogic({
           source: 'SOUNDING',
           sourceReferenceId: idToUpdate,
           previousStockLiters,
-          newStockLiters,
+          newStockLiters: safeNewStockLiters,
           description: `Sounding diedit (Op. ${recordData.operatorName}, ${recordData.date}) - tera fisik ${recordData.calculatedLiters} L`,
         });
       } else if (prevRecord && isTankSyncedFrom(prevRecord)) {
@@ -179,7 +192,7 @@ export function useSoundingLogic({
         const previousStockLiters = tank.currentStockLiters;
         setTank((prev) => ({
           ...prev,
-          currentStockLiters: newStockLiters,
+          currentStockLiters: safeNewStockLiters,
           lastSoundingDate: recordData.date,
           lastSoundingLiters: recordData.calculatedLiters,
         }));
@@ -187,7 +200,7 @@ export function useSoundingLogic({
           source: 'SOUNDING',
           sourceReferenceId: finalRecordId,
           previousStockLiters,
-          newStockLiters,
+          newStockLiters: safeNewStockLiters,
           description: `Sounding baru (Op. ${recordData.operatorName}, ${recordData.date}) - tera fisik ${recordData.calculatedLiters} L`,
         });
       }

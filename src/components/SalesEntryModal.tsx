@@ -392,14 +392,21 @@ export const SalesEntryModal: React.FC<SalesEntryModalProps> = ({
   // Sounding handlers
   const handleSoundingStickChange = (cm: number) => {
     setIsSoundingTouched(true);
-    setSoundingStickCm(cm);
-    const liters = Math.min(tankCapacity, Math.round(cm * LITERS_PER_CM));
+    // Klem cm ke [0, 200] dulu (sama seperti SoundingLogModal.tsx) sebelum konversi ke liter -
+    // sebelumnya cm negatif diteruskan apa adanya dan bisa membuat stok tangki jadi negatif.
+    const safeCm = Math.min(200, Math.max(0, cm));
+    setSoundingStickCm(safeCm);
+    const liters = Math.min(tankCapacity, Math.max(0, Math.round(safeCm * LITERS_PER_CM)));
     setSoundingCalculatedLiters(liters);
   };
 
   const handleSoundingLitersChange = (liters: number) => {
     setIsSoundingTouched(true);
-    const ltr = Math.min(tankCapacity, liters);
+    // Sebelumnya hanya diklem ke batas ATAS (tankCapacity) - batas bawah (0) belum ada, jadi
+    // operator salah ketik angka minus di "Volume Hasil Tera" saat tutup shift bisa membuat
+    // currentStockLiters tangki jadi negatif. Lihat celah serupa yang ditambal di
+    // SoundingLogModal.tsx (audit pembatas input, diminta pengguna).
+    const ltr = Math.min(tankCapacity, Math.max(0, liters));
     setSoundingCalculatedLiters(ltr);
     setSoundingStickCm(Math.round((ltr / LITERS_PER_CM) * 10) / 10);
   };
