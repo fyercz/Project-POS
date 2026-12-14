@@ -11,6 +11,7 @@ import {
   AttendanceRecord,
   PayrollRecord,
   PertashopBackupData,
+  TankStockHistoryEntry,
 } from '../types';
 
 // Tipe mandiri (bukan `Parameters<typeof StorageService.createBackupData>[1]`) - dipakai di
@@ -29,6 +30,10 @@ export interface LiveAppData {
   employees?: Employee[];
   attendance?: AttendanceRecord[];
   payrolls?: PayrollRecord[];
+  // Riwayat stok hidup HANYA di IndexedDB (lihat indexedDbService.ts), tidak ada salinan di
+  // localStorage, jadi TIDAK ADA fallback StorageService.getX() seperti field lain di atas -
+  // kalau App.tsx tidak mengopernya di liveData, field ini di backup akan kosong/undefined.
+  tankStockHistory?: TankStockHistoryEntry[];
 }
 import {
   INITIAL_PERTASHOP_PROFILE,
@@ -822,6 +827,7 @@ export const StorageService = {
       employees: liveData?.employees ?? StorageService.getEmployees(),
       attendance: liveData?.attendance ?? StorageService.getAttendance(),
       payrolls: liveData?.payrolls ?? StorageService.getPayrolls(),
+      tankStockHistory: liveData?.tankStockHistory,
       lastSalesDate: StorageService.getLastSalesDate(),
       lastPoDate: StorageService.getLastPoDate(),
     };

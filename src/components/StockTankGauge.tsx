@@ -1,5 +1,5 @@
 import React from 'react';
-import { Fuel, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight, Gauge, Droplet } from 'lucide-react';
+import { Fuel, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight, Gauge, Droplet, History } from 'lucide-react';
 import { TankConfig, OrderVolumePecahan } from '../types';
 import { formatLiter, formatNumber } from '../utils/formatters';
 
@@ -8,6 +8,7 @@ interface StockTankGaugeProps {
   productName: string;
   onOpenSoundingModal: () => void;
   onOpenOrderModal: (defaultKL?: OrderVolumePecahan) => void;
+  onOpenStockHistoryModal: () => void;
 }
 
 export const StockTankGauge: React.FC<StockTankGaugeProps> = ({
@@ -15,6 +16,7 @@ export const StockTankGauge: React.FC<StockTankGaugeProps> = ({
   productName,
   onOpenSoundingModal,
   onOpenOrderModal,
+  onOpenStockHistoryModal,
 }) => {
   const current = tank.currentStockLiters;
   const capacity = tank.totalCapacityLiters;
@@ -61,6 +63,17 @@ export const StockTankGauge: React.FC<StockTankGaugeProps> = ({
             >
               <Gauge className="w-3.5 h-3.5 text-cyan-400" />
               <span>Sounding</span>
+            </button>
+
+            <button
+              id="gauge-open-stock-history-btn"
+              type="button"
+              onClick={onOpenStockHistoryModal}
+              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              title="Riwayat Perubahan Stok Tangki"
+            >
+              <History className="w-3.5 h-3.5 text-violet-400" />
+              <span>Riwayat</span>
             </button>
 
             <span

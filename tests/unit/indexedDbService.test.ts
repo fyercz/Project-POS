@@ -1,6 +1,20 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { IndexedDbService } from '../../src/utils/indexedDbService';
-import type { SaleRecord, AttendanceRecord } from '../../src/types';
+import type { SaleRecord, AttendanceRecord, TankStockHistoryEntry } from '../../src/types';
+
+function makeHistoryEntry(id: string, overrides: Partial<TankStockHistoryEntry> = {}): TankStockHistoryEntry {
+  return {
+    id,
+    tankId: 't1',
+    timestamp: '2026-12-15 08:00:00',
+    source: 'PENJUALAN',
+    previousStockLiters: 3000,
+    newStockLiters: 2950,
+    deltaLiters: -50,
+    description: 'Test',
+    ...overrides,
+  };
+}
 
 function makeSale(id: string, overrides: Partial<SaleRecord> = {}): SaleRecord {
   return {
@@ -65,6 +79,45 @@ describe('IndexedDbService', () => {
     expect(await IndexedDbService.isMigrated()).toBe(false);
     await IndexedDbService.setMigrated(true);
     expect(await IndexedDbService.isMigrated()).toBe(true);
+  });
+});
+
+describe('IndexedDbService - riwayat perubahan stok tangki (tankStockHistory)', () => {
+  beforeEach(async () => {
+    await IndexedDbService._resetForTest();
+  });
+
+  it('getAllTankStockHistory() kosong di awal', async () => {
+    expect(await IndexedDbService.getAllTankStockHistory()).toEqual([]);
+  });
+
+  it('addTankStockHistoryEntry() MENAMBAH (append), tidak menghapus entri sebelumnya', async () => {
+    await IndexedDbService.addTankStockHistoryEntry(makeHistoryEntry('h1'));
+    await IndexedDbService.addTankStockHistoryEntry(makeHistoryEntry('h2'));
+    const result = await IndexedDbService.getAllTankStockHistory();
+    expect(result.map((e) => e.id).sort()).toEqual(['h1', 'h2']);
+  });
+
+  it('tankStockHistory disimpan di store TERPISAH dari sales - tidak saling bercampur', async () => {
+    await IndexedDbService.replaceAllSales([makeSale('s1')]);
+    await IndexedDbService.addTankStockHistoryEntry(makeHistoryEntry('h1'));
+    expect(await IndexedDbService.getAllSales()).toHaveLength(1);
+    expect(await IndexedDbService.getAllTankStockHistory()).toHaveLength(1);
+  });
+
+  it('replaceAllTankStockHistory() mengganti total (dipakai saat restore dari backup)', async () => {
+    await IndexedDbService.addTankStockHistoryEntry(makeHistoryEntry('lama'));
+    await IndexedDbService.replaceAllTankStockHistory([makeHistoryEntry('baru-dari-backup')]);
+    const result = await IndexedDbService.getAllTankStockHistory();
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('baru-dari-backup');
+  });
+
+  it('loadTankStockHistory() mengembalikan entries dari IndexedDB & usingIndexedDb true', async () => {
+    await IndexedDbService.addTankStockHistoryEntry(makeHistoryEntry('h1'));
+    const result = await IndexedDbService.loadTankStockHistory();
+    expect(result.usingIndexedDb).toBe(true);
+    expect(result.entries).toHaveLength(1);
   });
 });
 

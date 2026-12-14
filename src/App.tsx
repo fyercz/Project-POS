@@ -14,6 +14,7 @@ import { PriceManagementModal } from './components/PriceManagementModal';
 import { PurchaseOrderModal } from './components/PurchaseOrderModal';
 import { ReceiveFuelModal } from './components/ReceiveFuelModal';
 import { SoundingLogModal } from './components/SoundingLogModal';
+import { TankStockHistoryModal } from './components/TankStockHistoryModal';
 import { PrintDailyReportModal } from './components/PrintDailyReportModal';
 import { PrintSummaryReportModal } from './components/PrintSummaryReportModal';
 import { PertashopProfileModal } from './components/PertashopProfileModal';
@@ -26,6 +27,7 @@ import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { StorageService, STORAGE_ERROR_EVENT } from './utils/storage';
 import { IndexedDbService } from './utils/indexedDbService';
 import { calculateProgressiveTankStock, MonthlyTankChange } from './utils/tankStockCalc';
+import { createTankStockLogger } from './utils/tankStockHistoryLogger';
 import { syncSalesToAttendance, recalculateMonthlyPayrolls, findEmployeeByOperatorName, isPayrollLocked } from './utils/attendanceSync';
 import { useAttendancePayrollLogic } from './hooks/useAttendancePayrollLogic';
 import { useExpenseLogic } from './hooks/useExpenseLogic';
@@ -47,6 +49,7 @@ import {
   AttendanceRecord,
   PayrollRecord,
   PertashopBackupData,
+  TankStockHistoryEntry,
 } from './types';
 import { getTodayDateString, getCurrentTimeString, getShiftCategory, getShiftHoursInfo, STANDARD_SHIFTS, formatRupiah, formatNumber, formatShortDate, formatMonthYear } from './utils/formatters';
 import { Gauge, Plus, Pencil, Trash2 } from 'lucide-react';
@@ -76,6 +79,31 @@ export default function App() {
   const [salesAttendanceStorageMode, setSalesAttendanceStorageMode] = useState<'pending' | 'indexeddb' | 'localstorage'>('pending');
   const [payrolls, setPayrolls] = useState<PayrollRecord[]>(() => StorageService.getPayrolls());
 
+  // Riwayat perubahan stok tangki - diminta pengguna agar bisa melacak SUMBER setiap perubahan
+  // (penjualan, DO, sounding, impor, dll). Disimpan di IndexedDB (bukan localStorage) sejak awal
+  // karena profil risiko kuotanya sama seperti sales/attendance (SATU entri per perubahan stok,
+  // kira-kira seramai sales itu sendiri) - lihat catatan lengkap di indexedDbService.ts. Mulai
+  // kosong & dimuat async di effect di bawah (tidak ada data lama di localStorage utk ini).
+  const [tankStockHistory, setTankStockHistory] = useState<TankStockHistoryEntry[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const result = await IndexedDbService.loadTankStockHistory();
+      if (!cancelled && result.entries.length > 0) {
+        setTankStockHistory(result.entries);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Dipakai di SELURUH App.tsx (dan diteruskan ke useSoundingLogic) setiap kali
+  // tank.currentStockLiters berubah - lihat src/utils/tankStockHistoryLogger.ts.
+  const logTankStockChange = useMemo(
+    () => createTankStockLogger(() => tank.tankId, setTankStockHistory),
+    [tank.tankId]
+  );
+
   // Navigation Tab & Mobile Drawer State
   const [activeTab, setActiveTab] = useState<'sales' | 'purchases' | 'soundings' | 'expenses' | 'attendance' | 'summary' | 'analytics'>('sales');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
@@ -98,6 +126,7 @@ export default function App() {
   const [activeReceivingOrder, setActiveReceivingOrder] = useState<PurchaseOrder | null>(null);
 
   const [isSoundingModalOpen, setIsSoundingModalOpen] = useState<boolean>(false);
+  const [isStockHistoryModalOpen, setIsStockHistoryModalOpen] = useState<boolean>(false);
   const [editingSounding, setEditingSounding] = useState<SoundingRecord | null>(null);
 
   const [isPrintReportModalOpen, setIsPrintReportModalOpen] = useState<boolean>(false);
@@ -576,23 +605,32 @@ export default function App() {
       // --- Stok tangki ---
       // Hanya sounding pada transaksi TERAKHIR yang mewakili stok fisik saat ini.
       // Mengedit transaksi lama cukup mengoreksi selisih liternya.
-      setTank((prev) => {
-        const useSounding = latest && soundingApplies;
-        const nextStock = useSounding
-          ? saleData.soundingCalculatedLiters!
-          : Math.max(0, Math.min(prev.totalCapacityLiters, prev.currentStockLiters - diffLiters));
-        return {
-          ...prev,
-          currentStockLiters: nextStock,
-          lastSoundingDate: useSounding ? saleData.transactionDate : prev.lastSoundingDate,
-          lastSoundingLiters: useSounding ? saleData.soundingCalculatedLiters : prev.lastSoundingLiters,
-        };
+      const useSoundingOnEdit = latest && soundingApplies;
+      const nextStockOnEdit = useSoundingOnEdit
+        ? saleData.soundingCalculatedLiters!
+        : Math.max(0, Math.min(tank.totalCapacityLiters, tank.currentStockLiters - diffLiters));
+      const previousStockOnEdit = tank.currentStockLiters;
+      setTank((prev) => ({
+        ...prev,
+        currentStockLiters: nextStockOnEdit,
+        lastSoundingDate: useSoundingOnEdit ? saleData.transactionDate : prev.lastSoundingDate,
+        lastSoundingLiters: useSoundingOnEdit ? saleData.soundingCalculatedLiters : prev.lastSoundingLiters,
+      }));
+      logTankStockChange({
+        source: 'PENJUALAN',
+        sourceReferenceId: original.id,
+        previousStockLiters: previousStockOnEdit,
+        newStockLiters: nextStockOnEdit,
+        description: `Transaksi penjualan diedit (${saleData.shift}, Op. ${saleData.operatorName}, ${saleData.transactionDate})${
+          useSoundingOnEdit ? ` - disinkron ke sounding closing shift (${saleData.soundingCalculatedLiters} L)` : ''
+        }`,
       });
       setEditingSale(null);
     } else {
       const saleId = `sale-${Date.now()}`;
       const theoreticalStock = Math.max(0, tank.currentStockLiters - saleData.literSold);
       const finalStock = soundingApplies ? saleData.soundingCalculatedLiters! : theoreticalStock;
+      const previousStockOnCreate = tank.currentStockLiters;
 
       setTank((prev) => ({
         ...prev,
@@ -600,6 +638,15 @@ export default function App() {
         lastSoundingDate: saleData.hasSounding ? saleData.transactionDate : prev.lastSoundingDate,
         lastSoundingLiters: saleData.hasSounding && saleData.soundingCalculatedLiters !== undefined ? saleData.soundingCalculatedLiters : prev.lastSoundingLiters,
       }));
+      logTankStockChange({
+        source: 'PENJUALAN',
+        sourceReferenceId: saleId,
+        previousStockLiters: previousStockOnCreate,
+        newStockLiters: finalStock,
+        description: `Transaksi penjualan baru (${saleData.shift}, Op. ${saleData.operatorName}, ${saleData.transactionDate}) - ${saleData.literSold} L terjual${
+          soundingApplies ? ` - disinkron ke sounding closing shift (${saleData.soundingCalculatedLiters} L)` : ''
+        }`,
+      });
 
       // If sounding was recorded, add to sounding history and auto sync to bookkeeping
       let soundingRecordId: string | undefined;
@@ -762,29 +809,34 @@ export default function App() {
     const isLossesOnly = syncStock === 'LOSSES_ONLY';
 
     if (isFull) {
+      const previousStockImport = tank.currentStockLiters;
+      const net = totalImportLitersReceived - totalImportLitersSold - totalImportLosses;
+      const newStock = Math.min(tank.totalCapacityLiters, Math.max(0, previousStockImport + net));
       setTank((prev) => {
-        const net = totalImportLitersReceived - totalImportLitersSold - totalImportLosses;
-        const newStock = Math.min(
-          prev.totalCapacityLiters,
-          Math.max(0, prev.currentStockLiters + net)
-        );
-        const updatedTank = {
-          ...prev,
-          currentStockLiters: newStock,
-        };
+        const updatedTank = { ...prev, currentStockLiters: newStock };
         StorageService.setTankConfig(updatedTank);
         return updatedTank;
       });
+      logTankStockChange({
+        source: 'IMPOR_PENJUALAN',
+        previousStockLiters: previousStockImport,
+        newStockLiters: newStock,
+        description: `Import penjualan (mutasi penuh): DO masuk ${formatNumber(totalImportLitersReceived, 1)} L, terjual ${formatNumber(totalImportLitersSold, 1)} L, losses ${formatNumber(totalImportLosses, 1)} L`,
+      });
     } else if (isLossesOnly || (totalImportLosses > 0 && syncStock !== false && syncStock !== 'NONE')) {
       // Potong losses secara langsung dari stok tangki
+      const previousStockImport = tank.currentStockLiters;
+      const newStock = Math.max(0, previousStockImport - totalImportLosses);
       setTank((prev) => {
-        const newStock = Math.max(0, prev.currentStockLiters - totalImportLosses);
-        const updatedTank = {
-          ...prev,
-          currentStockLiters: newStock,
-        };
+        const updatedTank = { ...prev, currentStockLiters: newStock };
         StorageService.setTankConfig(updatedTank);
         return updatedTank;
+      });
+      logTankStockChange({
+        source: 'IMPOR_PENJUALAN',
+        previousStockLiters: previousStockImport,
+        newStockLiters: newStock,
+        description: `Import penjualan (potong losses saja): losses ${formatNumber(totalImportLosses, 1)} L`,
       });
     }
 
@@ -848,19 +900,26 @@ export default function App() {
 
     // Pulihkan stok. Jika ini transaksi terakhir dan stok saat ini berasal dari sounding-nya,
     // kembalikan ke stok sebelum shift (stok buku teoritis + liter terjual).
-    setTank((prev) => {
-      const stockFromSounding =
-        latest &&
-        saleToDelete.hasSounding &&
-        saleToDelete.syncToSoundingLog &&
-        saleToDelete.soundingTheoreticalLiters !== undefined;
-      const restored = stockFromSounding
-        ? saleToDelete.soundingTheoreticalLiters! + saleToDelete.literSold
-        : prev.currentStockLiters + saleToDelete.literSold;
-      return {
-        ...prev,
-        currentStockLiters: Math.max(0, Math.min(prev.totalCapacityLiters, restored)),
-      };
+    const stockFromSounding =
+      latest &&
+      saleToDelete.hasSounding &&
+      saleToDelete.syncToSoundingLog &&
+      saleToDelete.soundingTheoreticalLiters !== undefined;
+    const previousStockBeforeDelete = tank.currentStockLiters;
+    const restored = stockFromSounding
+      ? saleToDelete.soundingTheoreticalLiters! + saleToDelete.literSold
+      : previousStockBeforeDelete + saleToDelete.literSold;
+    const restoredClamped = Math.max(0, Math.min(tank.totalCapacityLiters, restored));
+    setTank((prev) => ({
+      ...prev,
+      currentStockLiters: restoredClamped,
+    }));
+    logTankStockChange({
+      source: 'HAPUS_PENJUALAN',
+      sourceReferenceId: saleId,
+      previousStockLiters: previousStockBeforeDelete,
+      newStockLiters: restoredClamped,
+      description: `Transaksi penjualan dihapus (${saleToDelete.shift}, Op. ${saleToDelete.operatorName}, ${saleToDelete.transactionDate}) - ${saleToDelete.literSold} L dikembalikan`,
     });
 
     // Bersihkan data turunan: sounding shift, beban losses/gain, losses import, dan absensi otomatis
@@ -1350,11 +1409,23 @@ export default function App() {
     // catatan lengkap di file itu soal bug nyata yang mendasari pendekatan ini.
     const tankWasTouched = tankChanges.some((c) => c.mode !== 'NONE');
     if (tankWasTouched) {
+      const previousStockBatch = tank.currentStockLiters;
+      const nextStock = calculateProgressiveTankStock(previousStockBatch, tank.totalCapacityLiters, tankChanges);
       setTank((prev) => {
-        const nextStock = calculateProgressiveTankStock(prev.currentStockLiters, prev.totalCapacityLiters, tankChanges);
         const updated = { ...prev, currentStockLiters: nextStock };
         StorageService.setTankConfig(updated);
         return updated;
+      });
+      const touchedMonths = batches.filter((b, i) => tankChanges[i]?.mode !== 'NONE').map((b) => b.targetMonth).sort();
+      const monthRangeLabel =
+        touchedMonths.length > 1
+          ? `${formatMonthYearId(touchedMonths[0])} s.d. ${formatMonthYearId(touchedMonths[touchedMonths.length - 1])} (${touchedMonths.length} bulan)`
+          : formatMonthYearId(touchedMonths[0] || '');
+      logTankStockChange({
+        source: 'IMPOR_BATCH_HISTORIS',
+        previousStockLiters: previousStockBatch,
+        newStockLiters: nextStock,
+        description: `Import rekap historis periode ${monthRangeLabel}`,
       });
     }
     return skippedMonths;
@@ -1682,6 +1753,7 @@ export default function App() {
     setPurchases(updatedOrders);
 
     // Update fuel in tank stock (terlindungi agar volume tidak pernah jebol / stuck melebihi kapasitas)
+    const previousStockReceiving = tank.currentStockLiters;
     setTank((prev) => ({
       ...prev,
       currentStockLiters: safeResultingStock,
@@ -1690,6 +1762,13 @@ export default function App() {
       lastSoundingDate: isEditOfCompleted ? prev.lastSoundingDate : receivingData.actualDeliveryDate,
       lastSoundingLiters: isEditOfCompleted ? prev.lastSoundingLiters : safeResultingStock,
     }));
+    logTankStockChange({
+      source: 'PENERIMAAN_DO',
+      sourceReferenceId: orderId,
+      previousStockLiters: previousStockReceiving,
+      newStockLiters: safeResultingStock,
+      description: `${isEditOfCompleted ? 'Koreksi data' : 'Bongkar'} DO ${targetOrder.poNumber} (${targetOrder.truckPlateNumber || targetOrder.supplyDepot || 'TBBM'}) - ${formatNumber(effectiveStockAdded, 1)} L masuk`,
+    });
 
     // Otomatis sinkronisasi selisih volume DO (Loss / Gain) ke pembukuan beban operasional
     syncFuelVarianceToExpenses(fuelVarianceDeps, 
@@ -1719,14 +1798,20 @@ export default function App() {
     if (!targetOrder || targetOrder.status !== 'SELESAI') return;
 
     // 1. Pulihkan stok tangki ke kondisi sebelum bongkar
-    setTank((prev) => {
-      // Kurangi HANYA volume yang dulu ditambahkan oleh DO ini. Jangan kembali ke angka sounding
-      // sebelum bongkar, karena itu ikut menghapus semua penjualan yang terjadi setelah DO diterima.
-      const revertedStock = Math.max(0, prev.currentStockLiters - getDoAddedLiters(targetOrder));
-      return {
-        ...prev,
-        currentStockLiters: revertedStock,
-      };
+    // Kurangi HANYA volume yang dulu ditambahkan oleh DO ini. Jangan kembali ke angka sounding
+    // sebelum bongkar, karena itu ikut menghapus semua penjualan yang terjadi setelah DO diterima.
+    const previousStockRevert = tank.currentStockLiters;
+    const revertedStock = Math.max(0, previousStockRevert - getDoAddedLiters(targetOrder));
+    setTank((prev) => ({
+      ...prev,
+      currentStockLiters: revertedStock,
+    }));
+    logTankStockChange({
+      source: 'BATAL_PENERIMAAN_DO',
+      sourceReferenceId: orderId,
+      previousStockLiters: previousStockRevert,
+      newStockLiters: revertedStock,
+      description: `Pembatalan penerimaan DO ${targetOrder.poNumber} - stok dikembalikan ke sebelum bongkar`,
     });
 
     // 2. Kembalikan status DO ke DIPESAN dan bersihkan data penerimaan
@@ -1763,12 +1848,18 @@ export default function App() {
 
     // Jika DO sudah dibongkar ke tangki (SELESAI), pulihkan stok tangki agar tidak nyangkut/stuck!
     if (targetOrder.status === 'SELESAI') {
-      setTank((prev) => {
-        const revertedStock = Math.max(0, prev.currentStockLiters - getDoAddedLiters(targetOrder));
-        return {
-          ...prev,
-          currentStockLiters: revertedStock,
-        };
+      const previousStockDeleteDo = tank.currentStockLiters;
+      const revertedStock = Math.max(0, previousStockDeleteDo - getDoAddedLiters(targetOrder));
+      setTank((prev) => ({
+        ...prev,
+        currentStockLiters: revertedStock,
+      }));
+      logTankStockChange({
+        source: 'BATAL_PENERIMAAN_DO',
+        sourceReferenceId: orderId,
+        previousStockLiters: previousStockDeleteDo,
+        newStockLiters: revertedStock,
+        description: `DO ${targetOrder.poNumber} dihapus - stok yang pernah masuk dari DO ini dipulihkan`,
       });
 
       // Bersihkan pembukuan biaya selisih
@@ -1779,13 +1870,18 @@ export default function App() {
   };
 
   const handleDirectAdjustTank = (newStockLiters: number) => {
-    setTank((prev) => {
-      const clamped = Math.min(prev.totalCapacityLiters, Math.max(0, newStockLiters));
-      return {
-        ...prev,
-        currentStockLiters: clamped,
-        lastSoundingLiters: clamped,
-      };
+    const previousStockAdjust = tank.currentStockLiters;
+    const clamped = Math.min(tank.totalCapacityLiters, Math.max(0, newStockLiters));
+    setTank((prev) => ({
+      ...prev,
+      currentStockLiters: clamped,
+      lastSoundingLiters: clamped,
+    }));
+    logTankStockChange({
+      source: 'PENYESUAIAN_MANUAL',
+      previousStockLiters: previousStockAdjust,
+      newStockLiters: clamped,
+      description: 'Penyesuaian stok tangki secara manual (mis. Isi Stok Awal Tangki)',
     });
   };
 
@@ -1810,6 +1906,7 @@ export default function App() {
     setEditingSounding,
     setIsSoundingModalOpen,
     setConfirmConfig,
+    logTankStockChange,
   });
 
   const handleQuickOrder = (kl: OrderVolumePecahan = 2) => {
@@ -1820,7 +1917,16 @@ export default function App() {
 
   const handleSaveProfile = (newProfile: PertashopProfile, newTank: TankConfig) => {
     setProfile(newProfile);
+    const previousStockProfile = tank.currentStockLiters;
     setTank(newTank);
+    if (newTank.currentStockLiters !== previousStockProfile) {
+      logTankStockChange({
+        source: 'PROFIL_TANGKI',
+        previousStockLiters: previousStockProfile,
+        newStockLiters: newTank.currentStockLiters,
+        description: 'Stok tangki diubah lewat form Profil/Pengaturan',
+      });
+    }
   };
 
   const handleResetAllData = () => {
@@ -1843,6 +1949,10 @@ export default function App() {
         setSoundings([]);
         setAttendance([]);
         setPayrolls([]);
+        setTankStockHistory([]);
+        IndexedDbService.replaceAllTankStockHistory([]).catch((err) =>
+          console.error('Gagal mengosongkan riwayat stok tangki di IndexedDB:', err)
+        );
         const cleanTank: TankConfig = {
           tankId: 'TANK-01',
           tankName: 'Tangki Pendam Modular Pertamax',
@@ -1941,6 +2051,7 @@ export default function App() {
   };
 
   const handleRestoreSuccess = (restoredData: PertashopBackupData) => {
+    const previousStockRestore = tank.currentStockLiters;
     setProfile(restoredData.profile);
     setProducts(restoredData.products);
     setTank(restoredData.tank);
@@ -1952,6 +2063,22 @@ export default function App() {
     setEmployees(restoredData.employees);
     setAttendance(restoredData.attendance);
     setPayrolls(restoredData.payrolls);
+
+    // Backup lama (sebelum fitur riwayat stok ini ada) tidak punya tankStockHistory - tetap
+    // harus bisa dipulihkan (lihat komentar `tankStockHistory?` di PertashopBackupData, types.ts).
+    const restoredHistory = restoredData.tankStockHistory ?? [];
+    setTankStockHistory(restoredHistory);
+    IndexedDbService.replaceAllTankStockHistory(restoredHistory).catch((err) =>
+      console.error('Gagal memulihkan riwayat stok tangki ke IndexedDB:', err)
+    );
+    if (restoredData.tank.currentStockLiters !== previousStockRestore) {
+      logTankStockChange({
+        source: 'PEMULIHAN_BACKUP',
+        previousStockLiters: previousStockRestore,
+        newStockLiters: restoredData.tank.currentStockLiters,
+        description: `Stok dipulihkan dari file backup (${restoredData.backupDateFormatted || restoredData.backupDate})`,
+      });
+    }
   };
 
   // Expense Handlers
@@ -2053,6 +2180,7 @@ export default function App() {
                       employees,
                       attendance,
                       payrolls,
+                      tankStockHistory,
                     })
                   }
                   className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold"
@@ -2087,6 +2215,7 @@ export default function App() {
                   setIsSoundingModalOpen(true);
                 }}
                 onOpenOrderModal={(kl) => handleQuickOrder(kl || 2)}
+                onOpenStockHistoryModal={() => setIsStockHistoryModalOpen(true)}
               />
             </div>
 
@@ -2453,6 +2582,13 @@ export default function App() {
         onDeleteMonthSoundings={handleDeleteMonthSoundings}
       />
 
+      <TankStockHistoryModal
+        isOpen={isStockHistoryModalOpen}
+        onClose={() => setIsStockHistoryModalOpen(false)}
+        history={tankStockHistory}
+        tankName={tank.tankName}
+      />
+
       <ExpenseEntryModal
         isOpen={isExpenseModalOpen}
         onClose={() => {
@@ -2522,6 +2658,7 @@ export default function App() {
           employees,
           attendance,
           payrolls,
+          tankStockHistory,
         }}
         onRestoreSuccess={handleRestoreSuccess}
       />

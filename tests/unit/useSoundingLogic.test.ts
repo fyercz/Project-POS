@@ -40,6 +40,7 @@ function setup(overrides: Partial<Parameters<typeof useSoundingLogic>[0]> = {}) 
   const setEditingSounding = vi.fn();
   const setIsSoundingModalOpen = vi.fn();
   const setConfirmConfig = vi.fn();
+  const logTankStockChange = vi.fn();
   const hook = useSoundingLogic({
     soundings: [],
     setSoundings,
@@ -54,20 +55,29 @@ function setup(overrides: Partial<Parameters<typeof useSoundingLogic>[0]> = {}) 
     setEditingSounding,
     setIsSoundingModalOpen,
     setConfirmConfig,
+    logTankStockChange,
     ...overrides,
   });
-  return { hook, setSoundings, setTank, setSales, setExpenses, setEditingSounding, setConfirmConfig };
+  return { hook, setSoundings, setTank, setSales, setExpenses, setEditingSounding, setConfirmConfig, logTankStockChange };
 }
 
 describe('useSoundingLogic', () => {
   describe('handleSaveSounding', () => {
-    it('sounding BARU dan TERBARU (tidak ada sounding lain) langsung memperbarui stok tangki', () => {
-      const { hook, setTank } = setup({ soundings: [] });
+    it('sounding BARU dan TERBARU (tidak ada sounding lain) langsung memperbarui stok tangki DAN mencatat riwayat perubahannya', () => {
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [] });
       hook.handleSaveSounding(makeSounding(), 2950);
       expect(setTank).toHaveBeenCalled();
       const updater = setTank.mock.calls[0][0];
       const result = updater(tank);
       expect(result.currentStockLiters).toBe(2950);
+
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'SOUNDING',
+          previousStockLiters: 3000, // tank fixture
+          newStockLiters: 2950,
+        })
+      );
     });
 
     it('mengedit sounding LAMA (bukan yang terbaru) TIDAK menimpa stok tangki saat ini', () => {
@@ -96,7 +106,7 @@ describe('useSoundingLogic', () => {
         lastSoundingDate: '2026-10-15',
         lastSoundingLiters: 2950,
       };
-      const { hook, setTank } = setup({
+      const { hook, setTank, logTankStockChange } = setup({
         soundings: [otherNewer, edited],
         editingSounding: edited,
         tank: tankSyncedToEdited,
@@ -110,6 +120,15 @@ describe('useSoundingLogic', () => {
       expect(result.lastSoundingDate).toBe('2026-10-20');
       expect(result.lastSoundingLiters).toBe(3100);
       expect(result.currentStockLiters).toBe(3100);
+
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'SOUNDING',
+          sourceReferenceId: 'snd-edit',
+          previousStockLiters: 2950,
+          newStockLiters: 3100,
+        })
+      );
     });
 
     it('mempertahankan varianceExpenseExcluded saat mengedit sounding yang sudah ditandai', () => {
@@ -162,7 +181,7 @@ describe('useSoundingLogic', () => {
         lastSoundingDate: '2026-10-15',
         lastSoundingLiters: 2950,
       };
-      const { hook, setTank } = setup({ soundings: [latest, older], tank: tankSyncedToLatest });
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [latest, older], tank: tankSyncedToLatest });
       hook.handleDeleteSounding('snd-latest');
 
       expect(setTank).toHaveBeenCalled();
@@ -174,6 +193,15 @@ describe('useSoundingLogic', () => {
       // ...tapi NILAI STOK HIDUP harus kembali ke asal (systemStockLiters milik snd-latest), BUKAN
       // ke 2800 (nilai usang milik snd-old yang akan menghapus transaksi sah di antara keduanya).
       expect(result.currentStockLiters).toBe(3100);
+
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'SOUNDING',
+          sourceReferenceId: 'snd-latest',
+          previousStockLiters: 2950,
+          newStockLiters: 3100,
+        })
+      );
     });
 
     it('menghapus SATU-SATUNYA sounding (sumber tera terakhir) mengosongkan metadata tera tangki DAN mengembalikan stok ke systemStockLiters (asal sebelum sounding ini diterapkan) - persis laporan pengguna "stocknya tidak kembali ke asal"', () => {
@@ -190,7 +218,7 @@ describe('useSoundingLogic', () => {
         lastSoundingDate: '2026-10-15',
         lastSoundingLiters: 2950,
       };
-      const { hook, setTank } = setup({ soundings: [only], tank: tankSyncedToOnly });
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [only], tank: tankSyncedToOnly });
       hook.handleDeleteSounding('snd-only');
 
       expect(setTank).toHaveBeenCalled();
@@ -199,9 +227,18 @@ describe('useSoundingLogic', () => {
       expect(result.lastSoundingDate).toBe('');
       expect(result.lastSoundingLiters).toBeUndefined();
       expect(result.currentStockLiters).toBe(3200); // kembali ke asal, bukan tetap nyangkut di 2950
+
+      expect(logTankStockChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'SOUNDING',
+          sourceReferenceId: 'snd-only',
+          previousStockLiters: 2950,
+          newStockLiters: 3200,
+        })
+      );
     });
 
-    it('menghapus sounding LAMA (bukan sumber tera terakhir tangki saat ini) TIDAK menyentuh tangki', () => {
+    it('menghapus sounding LAMA (bukan sumber tera terakhir tangki saat ini) TIDAK menyentuh tangki ATAU mencatat riwayat', () => {
       const older = makeSounding({ id: 'snd-old', date: '2026-10-10', time: '10:00', calculatedLiters: 2800 });
       const latest = makeSounding({ id: 'snd-latest', date: '2026-10-15', time: '19:00', calculatedLiters: 2950 });
       const tankSyncedToLatest: TankConfig = {
@@ -210,9 +247,10 @@ describe('useSoundingLogic', () => {
         lastSoundingDate: '2026-10-15',
         lastSoundingLiters: 2950,
       };
-      const { hook, setTank } = setup({ soundings: [latest, older], tank: tankSyncedToLatest });
+      const { hook, setTank, logTankStockChange } = setup({ soundings: [latest, older], tank: tankSyncedToLatest });
       hook.handleDeleteSounding('snd-old');
       expect(setTank).not.toHaveBeenCalled();
+      expect(logTankStockChange).not.toHaveBeenCalled();
     });
   });
 

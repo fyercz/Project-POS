@@ -283,6 +283,37 @@ export interface PayrollRecord {
   createdAt: string;
 }
 
+// Sumber perubahan volume tangki yang bisa dilacak - setiap kali currentStockLiters berubah,
+// SATU entri harus dicatat lewat sumber yang sesuai (lihat logTankStockChange di App.tsx &
+// src/utils/tankStockHistory.ts). Daftar ini mencerminkan SEMUA titik kode yang benar-benar
+// mengubah tank.currentStockLiters per audit di App.tsx & useSoundingLogic.ts.
+export type TankStockChangeSource =
+  | 'PENJUALAN' // transaksi penjualan baru/diedit (pengurangan literSold, atau override sounding-saat-closing-shift)
+  | 'HAPUS_PENJUALAN' // transaksi penjualan dihapus (stok dipulihkan)
+  | 'PENERIMAAN_DO' // DO Pertamina dibongkar ke tangki
+  | 'BATAL_PENERIMAAN_DO' // penerimaan DO dibatalkan/dihapus setelah SELESAI (stok dipulihkan)
+  | 'SOUNDING' // catatan sounding tangki disimpan/diedit/dihapus (lihat useSoundingLogic.ts)
+  | 'IMPOR_PENJUALAN' // import data penjualan (satu bulan/rentang) via HistoricalMonthlyBatchModal/ImportModal
+  | 'IMPOR_BATCH_HISTORIS' // import rekap bulanan historis multi-bulan (processMonthlyBatches)
+  | 'PENYESUAIAN_MANUAL' // "Isi Stok Awal Tangki" / penyesuaian langsung oleh pengguna
+  | 'PROFIL_TANGKI' // kapasitas/pengaturan tangki diubah lewat form Profil
+  | 'PEMULIHAN_BACKUP'; // stok dipulihkan dari file backup atau hasil pemindaian memori browser
+
+export interface TankStockHistoryEntry {
+  id: string;
+  tankId: string;
+  /** Kapan perubahan ini DICATAT (bukan selalu sama dgn tanggal transaksi - mis. import
+   * historis dicatat hari ini meski transaksinya bertanggal lampau). Format `YYYY-MM-DD HH:mm:ss`. */
+  timestamp: string;
+  source: TankStockChangeSource;
+  /** id dari transaksi/record sumber (sale id, PO id, sounding id, dll) - untuk ditelusuri balik. */
+  sourceReferenceId?: string;
+  previousStockLiters: number;
+  newStockLiters: number;
+  deltaLiters: number;
+  description: string;
+}
+
 export interface PertashopBackupData {
   appName: string;
   schemaVersion: number;
@@ -301,6 +332,8 @@ export interface PertashopBackupData {
   employees: Employee[];
   attendance: AttendanceRecord[];
   payrolls: PayrollRecord[];
+  /** Opsional - backup lama (sebelum fitur ini ada) tidak punya field ini, tetap harus bisa dipulihkan. */
+  tankStockHistory?: TankStockHistoryEntry[];
   lastSalesDate?: string | null;
   lastPoDate?: string | null;
   // Diisi oleh validateAndParseBackup: daftar baris yang dibuang karena rusak/tidak lengkap,

@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction, ReactNode } from 'react';
 import { SoundingRecord, TankConfig, ExpenseRecord, SaleRecord, Product, PriceHistory } from '../types';
 import { formatMonthYearId } from '../utils/pricing';
 import { syncFuelVarianceToExpenses } from '../utils/fuelVarianceSync';
+import type { LogTankStockChange } from '../utils/tankStockHistoryLogger';
 
 /**
  * Diekstrak dari App.tsx sebagai bagian dari rekomendasi #7 di docs/REKOMENDASI_ARSITEKTUR.md -
@@ -40,6 +41,7 @@ export interface UseSoundingLogicParams {
   setEditingSounding: Dispatch<SetStateAction<SoundingRecord | null>>;
   setIsSoundingModalOpen: Dispatch<SetStateAction<boolean>>;
   setConfirmConfig: Dispatch<SetStateAction<ConfirmConfigState>>;
+  logTankStockChange: LogTankStockChange;
 }
 
 export function useSoundingLogic({
@@ -56,6 +58,7 @@ export function useSoundingLogic({
   setEditingSounding,
   setIsSoundingModalOpen,
   setConfirmConfig,
+  logTankStockChange,
 }: UseSoundingLogicParams) {
   const fuelVarianceDeps = { products, priceHistory, sales, setExpenses };
 
@@ -94,17 +97,28 @@ export function useSoundingLogic({
   const resyncTankAfterLatestSoundingChanged = (remainingSoundings: SoundingRecord[], removedRecord: SoundingRecord) => {
     const newLatest = findLatestSounding(remainingSoundings);
     const newLatestIsGenuinelyNewer = !!newLatest && soundKey(newLatest) > soundKey(removedRecord);
+    const previousStockLiters = tank.currentStockLiters;
+    const nextStockLiters =
+      previousStockLiters === removedRecord.calculatedLiters
+        ? newLatestIsGenuinelyNewer
+          ? newLatest!.calculatedLiters
+          : removedRecord.systemStockLiters
+        : previousStockLiters;
     setTank((prev) => ({
       ...prev,
       lastSoundingDate: newLatest ? newLatest.date : '',
       lastSoundingLiters: newLatest ? newLatest.calculatedLiters : undefined,
-      currentStockLiters:
-        prev.currentStockLiters === removedRecord.calculatedLiters
-          ? newLatestIsGenuinelyNewer
-            ? newLatest!.calculatedLiters
-            : removedRecord.systemStockLiters
-          : prev.currentStockLiters,
+      currentStockLiters: nextStockLiters,
     }));
+    logTankStockChange({
+      source: 'SOUNDING',
+      sourceReferenceId: removedRecord.id,
+      previousStockLiters,
+      newStockLiters: nextStockLiters,
+      description: newLatestIsGenuinelyNewer
+        ? `Sinkron ulang ke sounding lain (Op. ${newLatest!.operatorName}, ${newLatest!.date}) setelah sounding tera (${removedRecord.date}, Op. ${removedRecord.operatorName}) dihapus/diedit`
+        : `Stok dikembalikan ke asal (sebelum sounding tera ${removedRecord.date}, Op. ${removedRecord.operatorName}, diterapkan) setelah sounding tsb dihapus/diedit`,
+    });
   };
 
   const handleEditSounding = (sounding: SoundingRecord) => {
@@ -132,12 +146,20 @@ export function useSoundingLogic({
       );
       setSoundings(updated);
       if (isLatest) {
+        const previousStockLiters = tank.currentStockLiters;
         setTank((prev) => ({
           ...prev,
           currentStockLiters: newStockLiters,
           lastSoundingDate: recordData.date,
           lastSoundingLiters: recordData.calculatedLiters,
         }));
+        logTankStockChange({
+          source: 'SOUNDING',
+          sourceReferenceId: idToUpdate,
+          previousStockLiters,
+          newStockLiters,
+          description: `Sounding diedit (Op. ${recordData.operatorName}, ${recordData.date}) - tera fisik ${recordData.calculatedLiters} L`,
+        });
       } else if (prevRecord && isTankSyncedFrom(prevRecord)) {
         // Record ini SEBELUMNYA jadi sumber acuan tangki (lastSoundingDate/Liters), tapi hasil
         // edit (mis. tanggal dikoreksi mundur) membuatnya tak lagi yang terbaru. Tanpa ini,
@@ -154,12 +176,20 @@ export function useSoundingLogic({
       setSoundings([newRecord, ...soundings]);
 
       if (isLatest) {
+        const previousStockLiters = tank.currentStockLiters;
         setTank((prev) => ({
           ...prev,
           currentStockLiters: newStockLiters,
           lastSoundingDate: recordData.date,
           lastSoundingLiters: recordData.calculatedLiters,
         }));
+        logTankStockChange({
+          source: 'SOUNDING',
+          sourceReferenceId: finalRecordId,
+          previousStockLiters,
+          newStockLiters,
+          description: `Sounding baru (Op. ${recordData.operatorName}, ${recordData.date}) - tera fisik ${recordData.calculatedLiters} L`,
+        });
       }
     }
 
