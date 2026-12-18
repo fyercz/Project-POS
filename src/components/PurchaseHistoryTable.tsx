@@ -17,14 +17,17 @@ import {
   Wrench,
   X,
   FileSpreadsheet,
+  Printer,
 } from 'lucide-react';
-import { PurchaseOrder, POStatus, TankConfig } from '../types';
+import { PurchaseOrder, POStatus, TankConfig, PertashopProfile } from '../types';
 import { formatRupiah, formatNumber, formatShortDate, formatLiter } from '../utils/formatters';
 import { ConfirmModal } from './ConfirmModal';
+import { PrintReceivingFormModal } from './PrintReceivingFormModal';
 
 interface PurchaseHistoryTableProps {
   orders: PurchaseOrder[];
   tank: TankConfig;
+  profile: PertashopProfile;
   onOpenNewOrderModal: () => void;
   onOpenReceiveModal: (order: PurchaseOrder) => void;
   onEditOrder: (order: PurchaseOrder) => void;
@@ -37,6 +40,7 @@ interface PurchaseHistoryTableProps {
 export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
   orders,
   tank,
+  profile,
   onOpenNewOrderModal,
   onOpenReceiveModal,
   onEditOrder,
@@ -49,6 +53,9 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
   const [selectedDetailOrder, setSelectedDetailOrder] = useState<PurchaseOrder | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<PurchaseOrder | null>(null);
   const [orderToRevert, setOrderToRevert] = useState<PurchaseOrder | null>(null);
+  // Diminta pengguna: "buatkan form cetak penerimaan DO" - hanya berlaku untuk DO yang SUDAH
+  // dibongkar (status SELESAI), karena form ini adalah Berita Acara Serah Terima fisik.
+  const [orderToPrint, setOrderToPrint] = useState<PurchaseOrder | null>(null);
   const [showCalibrateModal, setShowCalibrateModal] = useState<boolean>(false);
   const [calibrateLiters, setCalibrateLiters] = useState<number>(tank.currentStockLiters);
 
@@ -347,6 +354,15 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
                               >
                                 <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
                               </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setOrderToPrint(order)}
+                                className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Cetak Form Penerimaan DO (Berita Acara Serah Terima BBM)"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
                             </>
                           )}
 
@@ -475,20 +491,31 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
               )}
             </div>
 
-            <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-2">
+            <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-2 flex-wrap">
               {selectedDetailOrder.status === 'SELESAI' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ord = selectedDetailOrder;
-                    setSelectedDetailOrder(null);
-                    onOpenReceiveModal(ord);
-                  }}
-                  className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold rounded-lg text-xs transition-colors flex items-center gap-1.5"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Koreksi Data Bongkar</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ord = selectedDetailOrder;
+                      setSelectedDetailOrder(null);
+                      onOpenReceiveModal(ord);
+                    }}
+                    className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold rounded-lg text-xs transition-colors flex items-center gap-1.5"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Koreksi Data Bongkar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOrderToPrint(selectedDetailOrder)}
+                    className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold rounded-lg text-xs transition-colors flex items-center gap-1.5"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Cetak</span>
+                  </button>
+                </div>
               )}
 
               <button
@@ -702,6 +729,13 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
           </div>
         </div>
       )}
+
+      {/* Form Cetak Penerimaan DO (Berita Acara Serah Terima BBM) */}
+      <PrintReceivingFormModal
+        order={orderToPrint}
+        onClose={() => setOrderToPrint(null)}
+        profile={profile}
+      />
     </div>
   );
 };

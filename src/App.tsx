@@ -2248,6 +2248,7 @@ export default function App() {
             <PurchaseHistoryTable
               orders={purchases}
               tank={tank}
+              profile={profile}
               onOpenNewOrderModal={() => handleQuickOrder(2)}
               onOpenReceiveModal={handleOpenReceiveModal}
               onEditOrder={handleEditOrder}
