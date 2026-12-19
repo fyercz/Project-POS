@@ -23,6 +23,7 @@ import { PurchaseOrder, POStatus, TankConfig, PertashopProfile } from '../types'
 import { formatRupiah, formatNumber, formatShortDate, formatLiter } from '../utils/formatters';
 import { ConfirmModal } from './ConfirmModal';
 import { PrintReceivingFormModal } from './PrintReceivingFormModal';
+import { PrintReceivingLogModal } from './PrintReceivingLogModal';
 
 interface PurchaseHistoryTableProps {
   orders: PurchaseOrder[];
@@ -56,6 +57,9 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
   // Diminta pengguna: "buatkan form cetak penerimaan DO" - hanya berlaku untuk DO yang SUDAH
   // dibongkar (status SELESAI), karena form ini adalah Berita Acara Serah Terima fisik.
   const [orderToPrint, setOrderToPrint] = useState<PurchaseOrder | null>(null);
+  // Diklarifikasi lagi oleh pengguna: selain sertifikat per-DO di atas, mereka juga mau tabel
+  // rekap/log banyak DO sekaligus dalam satu periode ("mirip form log penjualan").
+  const [isLogModalOpen, setIsLogModalOpen] = useState<boolean>(false);
   const [showCalibrateModal, setShowCalibrateModal] = useState<boolean>(false);
   const [calibrateLiters, setCalibrateLiters] = useState<number>(tank.currentStockLiters);
 
@@ -231,6 +235,16 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
                 <span>Import Batch 1 Bulan & DO</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsLogModalOpen(true)}
+              className="px-3.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Cetak Log/Rekap Seluruh Penerimaan DO per Bulan"
+            >
+              <Printer className="w-3.5 h-3.5 text-blue-600" />
+              <span>Cetak Log Penerimaan DO</span>
+            </button>
           </div>
         </div>
 
@@ -730,11 +744,19 @@ export const PurchaseHistoryTable: React.FC<PurchaseHistoryTableProps> = ({
         </div>
       )}
 
-      {/* Form Cetak Penerimaan DO (Berita Acara Serah Terima BBM) */}
+      {/* Form Cetak Penerimaan DO (Berita Acara Serah Terima BBM) - per satu DO */}
       <PrintReceivingFormModal
         order={orderToPrint}
         onClose={() => setOrderToPrint(null)}
         profile={profile}
+      />
+
+      {/* Cetak Log/Rekap Penerimaan DO - tabel banyak DO sekaligus per bulan */}
+      <PrintReceivingLogModal
+        isOpen={isLogModalOpen}
+        onClose={() => setIsLogModalOpen(false)}
+        profile={profile}
+        orders={orders}
       />
     </div>
   );
